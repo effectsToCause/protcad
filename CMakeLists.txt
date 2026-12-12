@@ -1,120 +1,84 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.24)
 
-# CUDA is a hard requirement.  The CPU energy path has been removed, so there
-# is nothing left to fall back to: without the kernels there is no energy
-# model at all.
-project(protcad LANGUAGES CXX CUDA)
+# CUDA 12.6 supports GCC <= 13 as host compiler; default to g++-13 if available
+# and caller did not explicitly override CMAKE_CUDA_HOST_COMPILER.
+if(NOT DEFINED CMAKE_CUDA_HOST_COMPILER AND EXISTS "/usr/bin/g++-13")
+  set(CMAKE_CUDA_HOST_COMPILER "/usr/bin/g++-13" CACHE FILEPATH "CUDA host compiler")
+endif()
 
-set(CMAKE_CXX_STANDARD 11)
-set(CMAKE_CXX_EXTENSIONS ON)
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+  # Build native SASS for Pascal through Hopper plus PTX on sm_90 for forward-compatibility
+  # (Blackwell and future GPUs). Override with -DCMAKE_CUDA_ARCHITECTURES=native for faster local builds.
+  set(CMAKE_CUDA_ARCHITECTURES "61-real;70-real;75-real;80-real;86-real;89-real;90"
+      CACHE STRING "Target CUDA SM architectures (override with 'native' for local GPU only)")
+endif()
+
+# Shim for CUDA < 12.8 with glibc >= 2.41 (C23 cospi/sinpi/rsqrt noexcept conflict).
+# Set via CMAKE_CUDA_FLAGS_INIT before project() so CMake's compiler-ID probe passes too.
+if(UNIX AND NOT APPLE)
+  set(PROTCAD_CUDA_COMPAT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include/protcad/cuda_glibc_compat")
+  string(APPEND CMAKE_CUDA_FLAGS_INIT " -I${PROTCAD_CUDA_COMPAT_DIR}")
+endif()
+
+project(protcad VERSION 4.0.0 LANGUAGES CXX CUDA)
+
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
-endif()
+set(CMAKE_CUDA_STANDARD 20)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_EXTENSIONS OFF)
 
-option(PROTCAD_NATIVE_ARCH "Tune host code for the building machine's CPU" ON)
-option(PROTCAD_BUILD_TESTS "Build the test and diagnostic binaries" ON)
-
-# Binaries land in bin/ so the layout matches what the scripts and the README
-# already expect from the old Makefile.
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-
-# ---------------------------------------------------------------------------
-# libprotcad
-# ---------------------------------------------------------------------------
-
-# Every .cc under these four directories is a library source.  That is an
-# invariant now rather than a coincidence: the one file that was not compiled,
-# superRotamerIterator, was dead and did not compile, and has been removed.
-file(GLOB PROTCAD_CXX_SOURCES CONFIGURE_DEPENDS
-    ${CMAKE_SOURCE_DIR}/src/database/*.cc
-    ${CMAKE_SOURCE_DIR}/src/ensemble/*.cc
-    ${CMAKE_SOURCE_DIR}/src/io/*.cc
-    ${CMAKE_SOURCE_DIR}/src/math/*.cc)
-
-add_library(protcad STATIC ${PROTCAD_CXX_SOURCES})
-
-target_include_directories(protcad PUBLIC
-    ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/database
-    ${CMAKE_SOURCE_DIR}/src/ensemble
-    ${CMAKE_SOURCE_DIR}/src/io
-    ${CMAKE_SOURCE_DIR}/src/math)
-
-target_compile_definitions(protcad PUBLIC __STL_USE_EXCEPTIONS)
-
-# -Ofast/-ffast-math and the vectoriser flags are carried over from the old
-# build verbatim.  Changing them changes the energies, so they are not a
-# cleanup target.
-target_compile_options(protcad PUBLIC
-    $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wno-deprecated;-Ofast;-ffast-math;-ftree-vectorize;-pipe>)
-if(PROTCAD_NATIVE_ARCH)
-    target_compile_options(protcad PUBLIC
-        $<$<COMPILE_LANGUAGE:CXX>:-march=native;-mtune=native>)
-endif()
-
-target_sources(protcad PRIVATE ${CMAKE_SOURCE_DIR}/src/ensemble/energy.cu)
-
-# __CUDA__ must reach every translation unit, not just the .cu file.  When it
-# was missing from the host compile, every GPU call site in protein.cc was
-# preprocessed away and the kernels were built but never called.
-target_compile_definitions(protcad PUBLIC __CUDA__)
-
-# A fatbin spanning Pascal through Ampere plus PTX for anything newer.  A
-# single -arch produces cubins that will not load on any other card.
-set_property(TARGET protcad PROPERTY CUDA_ARCHITECTURES 61 75 86 86-virtual)
-set_property(TARGET protcad PROPERTY CUDA_SEPARABLE_COMPILATION OFF)
-target_compile_options(protcad PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3>)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(CUDAToolkit REQUIRED)
-target_link_libraries(protcad PUBLIC CUDA::cudart CUDA::cuda_driver)
 
-# ---------------------------------------------------------------------------
-# projects/ -- one installed binary per source file
-# ---------------------------------------------------------------------------
+add_library(protcad STATIC
+  src/forcefield.cpp
+  src/structure.cpp
+  kernels/energy_kernels.cu
+  kernels/optimizer_kernels.cu
+)
+target_include_directories(protcad PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(protcad PUBLIC CUDA::cudart)
+target_compile_options(protcad PRIVATE
+  $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wextra>
+  $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -Xcompiler=-Wall,-Wextra>
+)
 
-file(GLOB PROTCAD_PROJECT_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/projects/*.cc)
-foreach(src ${PROTCAD_PROJECT_SOURCES})
-    get_filename_component(name ${src} NAME_WE)
-    add_executable(${name} ${src})
-    target_link_libraries(${name} PRIVATE protcad)
-endforeach()
+# CLI tools
+add_executable(protcad_energy tools/protcad_energy.cpp)
+target_link_libraries(protcad_energy PRIVATE protcad)
+target_compile_options(protcad_energy PRIVATE -O3 -Wall -Wextra)
 
-# ---------------------------------------------------------------------------
-# tests/
-# ---------------------------------------------------------------------------
+add_executable(protcad_optimize tools/protcad_optimize.cpp)
+target_link_libraries(protcad_optimize PRIVATE protcad)
+target_compile_options(protcad_optimize PRIVATE -O3 -Wall -Wextra)
 
-if(PROTCAD_BUILD_TESTS)
-    enable_testing()
+add_executable(protcad_batch_bench tools/protcad_batch_bench.cpp)
+target_link_libraries(protcad_batch_bench PRIVATE protcad)
+target_compile_options(protcad_batch_bench PRIVATE -O3 -Wall -Wextra)
 
-    # Self-contained: they build their own inputs and exit nonzero on failure.
-    set(PROTCAD_SELF_TESTS amberParamsTest batchTest bestfitTest energyTest
-                           fusionTest replicaTest)
-    # Need a structure argument.
-    set(PROTCAD_PDB_TESTS batchDeltaTest clashCheck energyTerms frozenDielectricTest
-                          invarianceTest rotamerTest terminusTest)
+# Test executables
+add_executable(cuda_smoke tests/cuda_smoke.cu)
+target_include_directories(cuda_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(cuda_smoke PRIVATE
+  $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>
+  $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>
+)
 
-    file(GLOB PROTCAD_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*.cc)
-    foreach(src ${PROTCAD_TEST_SOURCES})
-        get_filename_component(name ${src} NAME_WE)
-        add_executable(${name} ${src})
-        target_link_libraries(${name} PRIVATE protcad)
+add_executable(test_core tests/test_core.cpp)
+target_link_libraries(test_core PRIVATE protcad)
+target_compile_definitions(test_core PRIVATE PROTCAD_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+target_compile_options(test_core PRIVATE -O2 -Wall -Wextra)
 
-        if(${name} IN_LIST PROTCAD_SELF_TESTS)
-            add_test(NAME ${name} COMMAND ${name})
-        elseif(${name} IN_LIST PROTCAD_PDB_TESTS)
-            add_test(NAME ${name}
-                     COMMAND ${name} ${CMAKE_SOURCE_DIR}/tests/data/1crn.pdb)
-        endif()
-        # Anything not listed above is a benchmark or a diagnostic with no
-        # pass/fail contract, so it is built but not registered with ctest.
-    endforeach()
+add_executable(test_gpu_physics tests/test_gpu_physics.cpp)
+target_link_libraries(test_gpu_physics PRIVATE protcad)
+target_compile_definitions(test_gpu_physics PRIVATE PROTCAD_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+target_compile_options(test_gpu_physics PRIVATE -O2 -Wall -Wextra)
 
-    # protcad resolves its data files relative to PROTCADDIR.
-    set_tests_properties(${PROTCAD_SELF_TESTS} ${PROTCAD_PDB_TESTS} PROPERTIES
-        ENVIRONMENT "PROTCADDIR=${CMAKE_SOURCE_DIR}"
-        TIMEOUT 600)
-endif()
+include(CTest)
+add_test(NAME cuda_smoke COMMAND cuda_smoke)
+add_test(NAME test_core COMMAND test_core)
+add_test(NAME test_gpu_physics COMMAND test_gpu_physics)

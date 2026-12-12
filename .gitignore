@@ -1,8 +1,14 @@
+# Build & editor artifacts
+build/
+bin/
+.vscode/
+.DS_Store
 *~
 .*.swp
-.DS_Store
-.vscode
-bin/
-build/
-NULL
-Fast
+__pycache__/
+*.pyc
+compile_commands.json
+
+# Local benchmarks, templates, manifests, results, and helper scripts
+bench/
+scripts/
