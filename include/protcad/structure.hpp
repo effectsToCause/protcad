@@ -25,18 +25,42 @@ struct MutationSpec {
 // High-level protein/complex builder, mutator, and I/O
 class StructureBuilder {
  public:
-  // Parse PDB file, reconstruct missing heavy atoms & hydrogens via Kabsch template alignment,
-  // and build full SystemTopology (bonds, angles, dihedrals, impropers, exclusions, H-bonds, rot_groups).
-  static SystemTopology load_pdb(const std::string& pdb_path,
+  // Parse PDB or mmCIF (.pdb/.cif/.mmcif) file (auto-detected by extension or content),
+  // reconstruct missing heavy atoms & hydrogens via Kabsch template alignment, and build
+  // full SystemTopology (bonds, angles, dihedrals, impropers, exclusions, H-bonds, rot_groups).
+  static SystemTopology load_pdb(const std::string& path,
                                  const ForceField& ff,
                                  const PdbLoadOptions& opts = {});
 
-  // Write SystemTopology coordinates back to standard PDB format.
-  static void write_pdb(const std::string& pdb_path,
+  // Alias for load_pdb() — supports both PDB and mmCIF (.cif/.mmcif) automatically.
+  static SystemTopology load_structure(const std::string& path,
+                                       const ForceField& ff,
+                                       const PdbLoadOptions& opts = {}) {
+    return load_pdb(path, ff, opts);
+  }
+
+  // Write SystemTopology coordinates to PDB or mmCIF (auto-selects mmCIF if path ends in .cif/.mmcif).
+  static void write_pdb(const std::string& path,
                         const SystemTopology& sys,
                         const float* custom_x = nullptr,
                         const float* custom_y = nullptr,
                         const float* custom_z = nullptr);
+
+  // Explicitly write SystemTopology coordinates in PDBx/mmCIF format.
+  static void write_cif(const std::string& cif_path,
+                        const SystemTopology& sys,
+                        const float* custom_x = nullptr,
+                        const float* custom_y = nullptr,
+                        const float* custom_z = nullptr);
+
+  // Alias for write_pdb() — auto-selects format from file extension (.cif/.mmcif vs .pdb).
+  static void write_structure(const std::string& path,
+                              const SystemTopology& sys,
+                              const float* custom_x = nullptr,
+                              const float* custom_y = nullptr,
+                              const float* custom_z = nullptr) {
+    write_pdb(path, sys, custom_x, custom_y, custom_z);
+  }
 
   // Apply one or more point mutations to a SystemTopology and rebuild topology cleanly.
   // Preserves exact coordinates of all unmutated residues and backbone (N, CA, C, O) of mutated residues.

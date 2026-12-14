@@ -779,10 +779,101 @@ struct ParsedResidue {
   std::unordered_map<std::string, ParsedAtom> atoms;
 };
 
+bool has_mmcif_extension(const std::string& path) {
+  const auto dot = path.find_last_of('.');
+  if (dot == std::string::npos) return false;
+  const std::string ext = to_upper(path.substr(dot));
+  return ext == ".CIF" || ext == ".MMCIF";
+}
+
+bool looks_like_mmcif(std::ifstream& ifs) {
+  const auto start_pos = ifs.tellg();
+  std::string line;
+  bool is_cif = false;
+  int checked = 0;
+  while (checked < 64 && std::getline(ifs, line)) {
+    const std::string t = trim(line);
+    if (t.empty() || t[0] == '#') continue;
+    ++checked;
+    const std::string tu = to_upper(t);
+    if (tu.compare(0, 5, "DATA_") == 0 || tu == "LOOP_" ||
+        tu.compare(0, 11, "_ATOM_SITE.") == 0) {
+      is_cif = true;
+      break;
+    }
+    if (tu.compare(0, 6, "ATOM  ") == 0 || tu.compare(0, 6, "HETATM") == 0 ||
+        tu.compare(0, 6, "HEADER") == 0 || tu.compare(0, 6, "REMARK") == 0 ||
+        tu.compare(0, 5, "MODEL") == 0 || tu.compare(0, 6, "CRYST1") == 0) {
+      is_cif = false;
+      break;
+    }
+  }
+  ifs.clear();
+  ifs.seekg(start_pos);
+  return is_cif;
+}
+
+bool is_cif_null(const std::string& tok) {
+  return tok.empty() || tok == "." || tok == "?";
+}
+
+// Tokenize a single mmCIF data line (outside semicolon multiline blocks).
+// Handles single-quoted, double-quoted, and unquoted tokens plus '#' comments.
+void tokenize_cif_line(const std::string& line, std::vector<std::string>& out) {
+  const size_t n = line.size();
+  size_t i = 0;
+  while (i < n) {
+    while (i < n && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+    if (i >= n) break;
+    if (line[i] == '#') break;
+
+    if (line[i] == '\'' || line[i] == '"') {
+      const char q = line[i++];
+      const size_t start = i;
+      while (i < n) {
+        if (line[i] == q && (i + 1 == n || std::isspace(static_cast<unsigned char>(line[i + 1])))) {
+          break;
+        }
+        ++i;
+      }
+      out.emplace_back(line.substr(start, i - start));
+      if (i < n && line[i] == q) ++i;
+    } else {
+      const size_t start = i;
+      while (i < n && !std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+      out.emplace_back(line.substr(start, i - start));
+    }
+  }
+}
+
+std::string format_cif_token(const std::string& s) {
+  if (s.empty()) return "?";
+  bool needs_quote = false;
+  bool has_single  = false;
+  bool has_double  = false;
+  for (char c : s) {
+    if (std::isspace(static_cast<unsigned char>(c)) || c == '#' || c == ';' || c == '_') {
+      needs_quote = true;
+    }
+    if (c == '\'') {
+      has_single = true;
+      needs_quote = true;
+    }
+    if (c == '"') {
+      has_double = true;
+      needs_quote = true;
+    }
+  }
+  if (!needs_quote) return s;
+  if (!has_double) return "\"" + s + "\"";
+  if (!has_single) return "'" + s + "'";
+  return "\"" + s + "\"";
+}
+
 }  // namespace
 
 // ============================================================================
-// StructureBuilder::load_pdb
+// StructureBuilder::load_pdb (auto-detects PDB and mmCIF)
 // ============================================================================
 
 SystemTopology StructureBuilder::load_pdb(const std::string& pdb_path,
@@ -790,7 +881,7 @@ SystemTopology StructureBuilder::load_pdb(const std::string& pdb_path,
                                           const PdbLoadOptions& opts) {
   std::ifstream ifs(pdb_path);
   if (!ifs.is_open()) {
-    throw std::runtime_error("StructureBuilder::load_pdb: cannot open PDB file: " + pdb_path);
+    throw std::runtime_error("StructureBuilder::load_pdb: cannot open structure file: " + pdb_path);
   }
 
   // Track residues keyed by (chain_char, resseq, icode), preserving first-seen order
@@ -816,34 +907,23 @@ SystemTopology StructureBuilder::load_pdb(const std::string& pdb_path,
   // Track preferred residue name & best occupancy per ResKey (for microheterogeneity altLocs)
   std::vector<std::pair<char, double>> res_best_alt;
 
-  std::string line;
   bool saw_atom = false;
-  while (std::getline(ifs, line)) {
-    if (line.size() >= 6 && line.compare(0, 6, "ENDMDL") == 0) {
-      if (saw_atom) break;
-      continue;
-    }
-    if (line.size() >= 3 && line.compare(0, 3, "END") == 0 &&
-        (line.size() == 3 || std::isspace(static_cast<unsigned char>(line[3])))) {
-      if (saw_atom) break;
-      continue;
-    }
-    if (line.size() < 54) continue;
 
-    const bool is_atom   = (line.compare(0, 6, "ATOM  ") == 0);
-    const bool is_hetatm = (line.compare(0, 6, "HETATM") == 0);
-    if (!is_atom && !is_hetatm) continue;
-
-    const char chain_char = line[21];
+  auto record_atom = [&](bool is_hetatm,
+                         char chain_char,
+                         const std::string& raw_res,
+                         int resseq,
+                         char icode,
+                         char alt_loc,
+                         const std::string& raw_atom,
+                         double x, double y, double z,
+                         double occ) {
     if (!opts.keep_chains.empty() && opts.keep_chains.find(chain_char) == std::string::npos) {
-      continue;
+      return;
     }
-
-    const std::string raw_res = to_upper(trim(line.substr(17, 3)));
-    if (raw_res.empty()) continue;
-
-    if (opts.strip_waters && is_water_name(raw_res)) continue;
-    if (is_zinc_name(raw_res) && !opts.keep_zinc) continue;
+    if (raw_res.empty() || raw_atom.empty()) return;
+    if (opts.strip_waters && is_water_name(raw_res)) return;
+    if (is_zinc_name(raw_res) && !opts.keep_zinc) return;
 
     const std::string canon_res = normalize_resname(raw_res);
 
@@ -851,26 +931,7 @@ SystemTopology StructureBuilder::load_pdb(const std::string& pdb_path,
     const bool has_template =
         (ff.find_residue(canon_res) != nullptr) ||
         (ff.find_residue(ForceField::template_name_for(canon_res, false, false)) != nullptr);
-    if (!has_template) continue;
-
-    int resseq = 0;
-    if (!parse_int_safe(line.substr(22, 4), resseq)) continue;
-    const char icode = line[26];
-    const char alt_loc = line[16];
-    const std::string raw_atom = to_upper(trim(line.substr(12, 4)));
-    if (raw_atom.empty()) continue;
-
-    double x = 0.0, y = 0.0, z = 0.0;
-    if (!parse_double_safe(line.substr(30, 8), x) ||
-        !parse_double_safe(line.substr(38, 8), y) ||
-        !parse_double_safe(line.substr(46, 8), z)) {
-      continue;
-    }
-    double occ = 1.0;
-    if (line.size() >= 60) {
-      double parsed_occ = 1.0;
-      if (parse_double_safe(line.substr(54, 6), parsed_occ)) occ = parsed_occ;
-    }
+    if (!has_template) return;
 
     saw_atom = true;
 
@@ -907,7 +968,7 @@ SystemTopology StructureBuilder::load_pdb(const std::string& pdb_path,
           parsed_residues[idx].atoms.clear();
           res_best_alt[idx] = {alt_loc, occ};
         } else {
-          continue;
+          return;
         }
       }
     }
@@ -932,6 +993,254 @@ SystemTopology StructureBuilder::load_pdb(const std::string& pdb_path,
       if (replace) {
         ait->second = ParsedAtom{raw_atom, alt_loc, occ, {x, y, z}, is_hetatm};
       }
+    }
+  };
+
+  const bool is_mmcif = has_mmcif_extension(pdb_path) || looks_like_mmcif(ifs);
+
+  if (is_mmcif) {
+    // Parse PDBx/mmCIF _atom_site loop (first model only, matching PDB ENDMDL semantics)
+    std::string line;
+    bool in_semicolon_block = false;
+    bool in_loop_header     = false;
+    bool in_atom_site_data  = false;
+
+    std::vector<std::string> loop_tags;
+    int col_group      = -1;
+    int col_auth_atom  = -1, col_label_atom  = -1;
+    int col_auth_comp  = -1, col_label_comp  = -1;
+    int col_auth_asym  = -1, col_label_asym  = -1;
+    int col_auth_seq   = -1, col_label_seq   = -1;
+    int col_ins_code   = -1;
+    int col_alt_id     = -1;
+    int col_x          = -1, col_y = -1, col_z = -1;
+    int col_occ        = -1;
+    int col_model      = -1;
+
+    std::vector<std::string> row_tokens;
+    std::vector<std::string> line_tokens;
+    std::string first_model_id;
+    int fallback_het_resseq = 1;
+
+    auto init_atom_site_columns = [&]() {
+      col_group = col_auth_atom = col_label_atom = -1;
+      col_auth_comp = col_label_comp = -1;
+      col_auth_asym = col_label_asym = -1;
+      col_auth_seq = col_label_seq = -1;
+      col_ins_code = col_alt_id = -1;
+      col_x = col_y = col_z = col_occ = col_model = -1;
+
+      for (int c = 0; c < static_cast<int>(loop_tags.size()); ++c) {
+        const std::string& tag = loop_tags[c];
+        if      (tag == "_atom_site.group_PDB")          col_group      = c;
+        else if (tag == "_atom_site.auth_atom_id")       col_auth_atom  = c;
+        else if (tag == "_atom_site.label_atom_id")      col_label_atom = c;
+        else if (tag == "_atom_site.auth_comp_id")       col_auth_comp  = c;
+        else if (tag == "_atom_site.label_comp_id")      col_label_comp = c;
+        else if (tag == "_atom_site.auth_asym_id")       col_auth_asym  = c;
+        else if (tag == "_atom_site.label_asym_id")      col_label_asym = c;
+        else if (tag == "_atom_site.auth_seq_id")        col_auth_seq   = c;
+        else if (tag == "_atom_site.label_seq_id")       col_label_seq  = c;
+        else if (tag == "_atom_site.pdbx_PDB_ins_code")  col_ins_code   = c;
+        else if (tag == "_atom_site.label_alt_id")       col_alt_id     = c;
+        else if (tag == "_atom_site.Cartn_x")            col_x          = c;
+        else if (tag == "_atom_site.Cartn_y")            col_y          = c;
+        else if (tag == "_atom_site.Cartn_z")            col_z          = c;
+        else if (tag == "_atom_site.occupancy")          col_occ        = c;
+        else if (tag == "_atom_site.pdbx_PDB_model_num") col_model      = c;
+      }
+    };
+
+    auto process_atom_site_row = [&](const std::vector<std::string>& row) {
+      if (col_x < 0 || col_y < 0 || col_z < 0) return;
+
+      // Only keep the first model (matches PDB ENDMDL)
+      if (col_model >= 0 && !is_cif_null(row[col_model])) {
+        if (first_model_id.empty()) {
+          first_model_id = row[col_model];
+        } else if (row[col_model] != first_model_id) {
+          return;
+        }
+      }
+
+      bool is_hetatm = false;
+      if (col_group >= 0) {
+        const std::string grp = to_upper(row[col_group]);
+        if (grp == "HETATM") {
+          is_hetatm = true;
+        } else if (grp != "ATOM") {
+          return;
+        }
+      }
+
+      auto pick_str = [&](int primary, int secondary) -> std::string {
+        if (primary >= 0 && !is_cif_null(row[primary])) return row[primary];
+        if (secondary >= 0 && !is_cif_null(row[secondary])) return row[secondary];
+        return "";
+      };
+
+      const std::string raw_atom = to_upper(pick_str(col_auth_atom, col_label_atom));
+      const std::string raw_res  = to_upper(pick_str(col_auth_comp, col_label_comp));
+      const std::string asym_str = pick_str(col_auth_asym, col_label_asym);
+      const char chain_char = asym_str.empty() ? ' ' : asym_str[0];
+
+      int resseq = 0;
+      const std::string seq_str = pick_str(col_auth_seq, col_label_seq);
+      if (!parse_int_safe(seq_str, resseq)) {
+        if (is_hetatm) {
+          resseq = fallback_het_resseq++;
+        } else {
+          return;
+        }
+      }
+
+      char icode = ' ';
+      if (col_ins_code >= 0 && !is_cif_null(row[col_ins_code])) {
+        icode = row[col_ins_code][0];
+      }
+
+      char alt_loc = ' ';
+      if (col_alt_id >= 0 && !is_cif_null(row[col_alt_id])) {
+        alt_loc = row[col_alt_id][0];
+      }
+
+      double x = 0.0, y = 0.0, z = 0.0;
+      if (!parse_double_safe(row[col_x], x) ||
+          !parse_double_safe(row[col_y], y) ||
+          !parse_double_safe(row[col_z], z)) {
+        return;
+      }
+
+      double occ = 1.0;
+      if (col_occ >= 0 && !is_cif_null(row[col_occ])) {
+        double parsed_occ = 1.0;
+        if (parse_double_safe(row[col_occ], parsed_occ)) occ = parsed_occ;
+      }
+
+      record_atom(is_hetatm, chain_char, raw_res, resseq, icode, alt_loc, raw_atom, x, y, z, occ);
+    };
+
+    while (std::getline(ifs, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+
+      if (in_semicolon_block) {
+        if (!line.empty() && line[0] == ';') {
+          in_semicolon_block = false;
+        }
+        continue;
+      }
+      if (!line.empty() && line[0] == ';') {
+        in_semicolon_block = true;
+        continue;
+      }
+
+      const std::string t = trim(line);
+      if (t.empty() || t[0] == '#') continue;
+
+      const std::string tu = to_upper(t);
+      const bool is_block_kw =
+          (tu == "LOOP_" || tu.compare(0, 5, "DATA_") == 0 ||
+           tu.compare(0, 5, "SAVE_") == 0 || tu == "STOP_");
+
+      if (in_atom_site_data) {
+        if (is_block_kw || t[0] == '_') {
+          in_atom_site_data = false;
+          row_tokens.clear();
+          if (saw_atom) break;
+        } else {
+          line_tokens.clear();
+          tokenize_cif_line(t, line_tokens);
+          const size_t ncols = loop_tags.size();
+          for (std::string& tok : line_tokens) {
+            row_tokens.push_back(std::move(tok));
+            if (row_tokens.size() == ncols) {
+              process_atom_site_row(row_tokens);
+              row_tokens.clear();
+            }
+          }
+          continue;
+        }
+      }
+
+      if (tu == "LOOP_") {
+        in_loop_header = true;
+        loop_tags.clear();
+        continue;
+      }
+
+      if (in_loop_header) {
+        if (t[0] == '_') {
+          // Strip any trailing comment/whitespace from tag name
+          size_t end_tag = 0;
+          while (end_tag < t.size() && !std::isspace(static_cast<unsigned char>(t[end_tag]))) {
+            ++end_tag;
+          }
+          loop_tags.push_back(t.substr(0, end_tag));
+          continue;
+        } else {
+          in_loop_header = false;
+          if (!loop_tags.empty() && loop_tags[0].compare(0, 11, "_atom_site.") == 0) {
+            init_atom_site_columns();
+            in_atom_site_data = true;
+            row_tokens.clear();
+            if (is_block_kw) {
+              in_atom_site_data = false;
+              continue;
+            }
+            line_tokens.clear();
+            tokenize_cif_line(t, line_tokens);
+            const size_t ncols = loop_tags.size();
+            for (std::string& tok : line_tokens) {
+              row_tokens.push_back(std::move(tok));
+              if (row_tokens.size() == ncols) {
+                process_atom_site_row(row_tokens);
+                row_tokens.clear();
+              }
+            }
+          }
+        }
+      }
+    }
+  } else {
+    // Parse standard fixed-width PDB ATOM / HETATM records
+    std::string line;
+    while (std::getline(ifs, line)) {
+      if (line.size() >= 6 && line.compare(0, 6, "ENDMDL") == 0) {
+        if (saw_atom) break;
+        continue;
+      }
+      if (line.size() >= 3 && line.compare(0, 3, "END") == 0 &&
+          (line.size() == 3 || std::isspace(static_cast<unsigned char>(line[3])))) {
+        if (saw_atom) break;
+        continue;
+      }
+      if (line.size() < 54) continue;
+
+      const bool is_atom   = (line.compare(0, 6, "ATOM  ") == 0);
+      const bool is_hetatm = (line.compare(0, 6, "HETATM") == 0);
+      if (!is_atom && !is_hetatm) continue;
+
+      const char chain_char = line[21];
+      const std::string raw_res = to_upper(trim(line.substr(17, 3)));
+      int resseq = 0;
+      if (!parse_int_safe(line.substr(22, 4), resseq)) continue;
+      const char icode = line[26];
+      const char alt_loc = line[16];
+      const std::string raw_atom = to_upper(trim(line.substr(12, 4)));
+
+      double x = 0.0, y = 0.0, z = 0.0;
+      if (!parse_double_safe(line.substr(30, 8), x) ||
+          !parse_double_safe(line.substr(38, 8), y) ||
+          !parse_double_safe(line.substr(46, 8), z)) {
+        continue;
+      }
+      double occ = 1.0;
+      if (line.size() >= 60) {
+        double parsed_occ = 1.0;
+        if (parse_double_safe(line.substr(54, 6), parsed_occ)) occ = parsed_occ;
+      }
+
+      record_atom(is_hetatm, chain_char, raw_res, resseq, icode, alt_loc, raw_atom, x, y, z, occ);
     }
   }
 
@@ -2205,6 +2514,11 @@ void StructureBuilder::write_pdb(const std::string& pdb_path,
                                  const float* custom_x,
                                  const float* custom_y,
                                  const float* custom_z) {
+  if (has_mmcif_extension(pdb_path)) {
+    write_cif(pdb_path, sys, custom_x, custom_y, custom_z);
+    return;
+  }
+
   std::ofstream ofs(pdb_path);
   if (!ofs.is_open()) {
     throw std::runtime_error("StructureBuilder::write_pdb: cannot open output file: " + pdb_path);
@@ -2263,6 +2577,94 @@ void StructureBuilder::write_pdb(const std::string& pdb_path,
   }
 
   ofs << "END\n";
+}
+
+// ============================================================================
+// StructureBuilder::write_cif
+// ============================================================================
+
+void StructureBuilder::write_cif(const std::string& cif_path,
+                                 const SystemTopology& sys,
+                                 const float* custom_x,
+                                 const float* custom_y,
+                                 const float* custom_z) {
+  std::ofstream ofs(cif_path);
+  if (!ofs.is_open()) {
+    throw std::runtime_error("StructureBuilder::write_cif: cannot open output file: " + cif_path);
+  }
+
+  const float* px = custom_x ? custom_x : sys.x.data();
+  const float* py = custom_y ? custom_y : sys.y.data();
+  const float* pz = custom_z ? custom_z : sys.z.data();
+
+  ofs << "data_protcad\n"
+      << "#\n"
+      << "loop_\n"
+      << "_atom_site.group_PDB\n"
+      << "_atom_site.id\n"
+      << "_atom_site.type_symbol\n"
+      << "_atom_site.label_atom_id\n"
+      << "_atom_site.label_alt_id\n"
+      << "_atom_site.label_comp_id\n"
+      << "_atom_site.label_asym_id\n"
+      << "_atom_site.label_entity_id\n"
+      << "_atom_site.label_seq_id\n"
+      << "_atom_site.pdbx_PDB_ins_code\n"
+      << "_atom_site.Cartn_x\n"
+      << "_atom_site.Cartn_y\n"
+      << "_atom_site.Cartn_z\n"
+      << "_atom_site.occupancy\n"
+      << "_atom_site.B_iso_or_equiv\n"
+      << "_atom_site.auth_seq_id\n"
+      << "_atom_site.auth_comp_id\n"
+      << "_atom_site.auth_asym_id\n"
+      << "_atom_site.auth_atom_id\n"
+      << "_atom_site.pdbx_PDB_model_num\n";
+
+  int serial = 1;
+  int entity_id = 0;
+  char buf[256];
+
+  for (const auto& chain : sys.chains) {
+    ++entity_id;
+    int label_seq = 0;
+    const std::string asym = (chain.chain_char == ' ' || chain.chain_char == '\0')
+                                 ? std::string("A")
+                                 : std::string(1, chain.chain_char);
+
+    const int r_end = chain.res_start + chain.res_count;
+    for (int r = chain.res_start; r < r_end; ++r) {
+      const auto& res = sys.residues[r];
+      const bool is_poly_or_cap =
+          !res.is_het || is_polymeric_resname(res.res_name) || is_cap_name(res.res_name);
+      const char* grp = is_poly_or_cap ? "ATOM" : "HETATM";
+      if (is_poly_or_cap) ++label_seq;
+
+      const std::string lseq_str = is_poly_or_cap ? std::to_string(label_seq) : ".";
+      const std::string comp = format_cif_token(res.res_name);
+      const std::string ins  = (res.icode == ' ' || res.icode == '\0')
+                                   ? std::string("?")
+                                   : std::string(1, res.icode);
+
+      const int a_end = res.atom_start + res.atom_count;
+      for (int a = res.atom_start; a < a_end; ++a) {
+        const std::string elem  = trim(pdb_element_symbol(sys.atom_name[a], sys.amber_type[a]));
+        const std::string aname = format_cif_token(sys.atom_name[a]);
+        std::snprintf(buf, sizeof(buf),
+                      "%-6s %-6d %-2s %-5s . %-4s %-2s %-2d %-5s %-1s "
+                      "%8.3f %8.3f %8.3f %5.2f %6.2f %-5d %-4s %-2s %-5s 1\n",
+                      grp, serial, elem.c_str(), aname.c_str(),
+                      comp.c_str(), asym.c_str(), entity_id, lseq_str.c_str(), ins.c_str(),
+                      static_cast<double>(px[a]), static_cast<double>(py[a]),
+                      static_cast<double>(pz[a]), 1.0, 0.0,
+                      res.pdb_resseq, comp.c_str(), asym.c_str(), aname.c_str());
+        ofs << buf;
+        ++serial;
+      }
+    }
+  }
+
+  ofs << "#\n";
 }
 
 // ============================================================================

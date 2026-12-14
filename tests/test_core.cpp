@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <set>
@@ -1093,6 +1094,120 @@ void test_native_amber_loader(const std::string& data_dir,
   fs::remove_all(tmp_dir, ec);
 }
 
+void test_mmcif_io(const SystemTopology& wt, const ForceField& ff, TestRunner& tr) {
+  std::cout << "\n=== [8] mmCIF (.cif) Read & Write Round-Trip ===\n";
+
+  std::error_code ec;
+  const fs::path tmp_dir = fs::temp_directory_path(ec) / "protcad_mmcif_test";
+  fs::create_directories(tmp_dir, ec);
+
+  const fs::path cif_path = tmp_dir / "1crn_roundtrip.cif";
+  // write_pdb auto-selects mmCIF when path ends in .cif
+  StructureBuilder::write_pdb(cif_path.string(), wt);
+
+  {
+    std::ifstream ifs(cif_path);
+    std::string first_line;
+    std::getline(ifs, first_line);
+    tr.check(first_line.rfind("data_", 0) == 0,
+             "write_pdb(.cif) auto-writes PDBx/mmCIF header");
+  }
+
+  SystemTopology reloaded = StructureBuilder::load_structure(cif_path.string(), ff);
+  tr.check(reloaded.n_atoms == wt.n_atoms &&
+               reloaded.n_residues == wt.n_residues &&
+               reloaded.chains.size() == wt.chains.size(),
+           "mmCIF round-trip preserves atom, residue & chain counts",
+           "atoms=" + std::to_string(reloaded.n_atoms) +
+               " res=" + std::to_string(reloaded.n_residues));
+
+  tr.check(reloaded.bonds.size() == wt.bonds.size() &&
+               reloaded.angles.size() == wt.angles.size() &&
+               reloaded.dihedrals.size() == wt.dihedrals.size(),
+           "mmCIF round-trip preserves full bonded topology",
+           "bonds=" + std::to_string(reloaded.bonds.size()));
+
+  double max_heavy_err = 0.0;
+  for (int i = 0; i < std::min(wt.n_atoms, reloaded.n_atoms); ++i) {
+    if (wt.is_hydrogen[i]) continue;
+    const double dx = static_cast<double>(wt.x[i]) - static_cast<double>(reloaded.x[i]);
+    const double dy = static_cast<double>(wt.y[i]) - static_cast<double>(reloaded.y[i]);
+    const double dz = static_cast<double>(wt.z[i]) - static_cast<double>(reloaded.z[i]);
+    max_heavy_err = std::max(max_heavy_err, std::sqrt(dx * dx + dy * dy + dz * dz));
+  }
+  std::ostringstream err_info;
+  err_info << "max_heavy_err=" << std::scientific << std::setprecision(2) << max_heavy_err << " A";
+  tr.check(max_heavy_err < 2e-3,
+           "mmCIF round-trip preserves heavy-atom coordinates (< 2e-3 A)", err_info.str());
+
+  // Synthetic mmCIF edge cases: multi-model, altLoc occupancy, insertion code, quoted atom, HETATM ZN
+  const fs::path edge_path = tmp_dir / "edge_cases.mmcif";
+  {
+    std::ofstream ofs(edge_path);
+    ofs << "data_edge\n"
+        << "# comment line\n"
+        << "loop_\n"
+        << "_atom_site.group_PDB\n"
+        << "_atom_site.id\n"
+        << "_atom_site.label_atom_id\n"
+        << "_atom_site.label_alt_id\n"
+        << "_atom_site.label_comp_id\n"
+        << "_atom_site.label_asym_id\n"
+        << "_atom_site.label_seq_id\n"
+        << "_atom_site.pdbx_PDB_ins_code\n"
+        << "_atom_site.Cartn_x\n"
+        << "_atom_site.Cartn_y\n"
+        << "_atom_site.Cartn_z\n"
+        << "_atom_site.occupancy\n"
+        << "_atom_site.auth_seq_id\n"
+        << "_atom_site.auth_comp_id\n"
+        << "_atom_site.auth_asym_id\n"
+        << "_atom_site.auth_atom_id\n"
+        << "_atom_site.pdbx_PDB_model_num\n"
+        // Residue 10 (ALA) with altLoc A (occ 0.30) vs altLoc B (occ 0.70) on CB
+        << "ATOM 1 N  . ALA A 1 ?  0.000 0.000 0.000 1.00 10 ALA A N  1\n"
+        << "ATOM 2 CA . ALA A 1 ?  1.458 0.000 0.000 1.00 10 ALA A CA 1\n"
+        << "ATOM 3 C  . ALA A 1 ?  2.009 1.420 0.000 1.00 10 ALA A C  1\n"
+        << "ATOM 4 O  . ALA A 1 ?  1.251 2.390 0.000 1.00 10 ALA A O  1\n"
+        << "ATOM 5 CB A ALA A 1 ?  1.980 -0.770 -1.210 0.30 10 ALA A CB 1\n"
+        << "ATOM 6 CB B ALA A 1 ?  1.999 -0.760  1.220 0.70 10 ALA A CB 1\n"
+        // Residue 10A (insertion code 'A', GLY)
+        << "ATOM 7 N  . GLY A 2 A  3.320 1.530 0.000 1.00 10 GLY A 'N'  1\n"
+        << "ATOM 8 CA . GLY A 2 A  4.010 2.810 0.000 1.00 10 GLY A CA 1\n"
+        << "ATOM 9 C  . GLY A 2 A  5.510 2.650 0.000 1.00 10 GLY A C  1\n"
+        << "ATOM 10 O . GLY A 2 A  6.040 1.540 0.000 1.00 10 GLY A O  1\n"
+        // HETATM ZN ion with '.' label_seq_id
+        << "HETATM 11 ZN . ZN B . ? 10.000 10.000 10.000 1.00 201 ZN B ZN 1\n"
+        // Model 2 (must be ignored!)
+        << "ATOM 12 N  . ALA A 1 ? 99.000 99.000 99.000 1.00 10 ALA A N  2\n"
+        << "#\n";
+  }
+
+  SystemTopology edge = StructureBuilder::load_pdb(edge_path.string(), ff);
+  bool found_res10_cb_b = false;
+  bool found_icode_a    = false;
+  bool found_zn         = false;
+  for (int r = 0; r < edge.n_residues; ++r) {
+    const auto& res = edge.residues[r];
+    if (res.pdb_resseq == 10 && res.icode == ' ') {
+      const int cb = find_atom_in_residue(edge, r, "CB");
+      if (cb >= 0 && std::fabs(edge.z[cb] - 1.220f) < 1e-2f) {
+        found_res10_cb_b = true;
+      }
+    }
+    if (res.pdb_resseq == 10 && res.icode == 'A' && res.res_name == "GLY") {
+      found_icode_a = true;
+    }
+    if (res.is_het && res.res_name == "ZN3") {
+      found_zn = true;
+    }
+  }
+  tr.check(edge.n_residues == 3 && found_res10_cb_b && found_icode_a && found_zn,
+           "mmCIF handles multi-model skip, altLoc occupancy, insertion codes & HETATM ZN");
+
+  fs::remove_all(tmp_dir, ec);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1116,6 +1231,7 @@ int main(int argc, char** argv) {
     test_truncate_chain(sys, ff, data_dir, tr);
     test_solvation_and_param_sets(sys, ff, data_dir, tr);
     test_native_amber_loader(data_dir, pdb_path, tr);
+    test_mmcif_io(sys, ff, tr);
   } catch (const std::exception& ex) {
     std::cerr << "\n[FATAL EXCEPTION] " << ex.what() << "\n";
     return 1;

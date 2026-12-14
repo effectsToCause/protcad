@@ -34,7 +34,7 @@ void print_usage(const char* prog) {
       << "\n"
       << "Options:\n"
       << "  --data <dir>              Forcefield data directory (default: auto-detected)\n"
-      << "  --pdb <file>              Input PDB file (required)\n"
+      << "  --pdb, --cif <file>       Input PDB or mmCIF (.pdb/.cif) file (required)\n"
       << "  --receptor <chains>       Receptor chain IDs, e.g. A or ABCD (optional)\n"
       << "  --ligand <chains>         Ligand chain IDs, e.g. B or E (optional)\n"
       << "  --vdw <lj|soft|softcore>  VDW potential mode (default: lj)\n"
@@ -151,8 +151,8 @@ int main(int argc, char** argv) {
         return 0;
       } else if (arg == "--data") {
         data_dir = need_val("--data");
-      } else if (arg == "--pdb") {
-        pdb_path = need_val("--pdb");
+      } else if (arg == "--pdb" || arg == "--cif") {
+        pdb_path = need_val(arg.c_str());
       } else if (arg == "--receptor") {
         receptor_str = need_val("--receptor");
       } else if (arg == "--ligand") {
