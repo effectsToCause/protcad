@@ -103,7 +103,7 @@ void print_usage(const char* prog) {
       << "Usage: " << prog << " --manifest <csv> --out <csv> [options]\n"
       << "\n"
       << "Options:\n"
-      << "  --data <dir>               Forcefield data directory (default: data)\n"
+      << "  --data <dir>               Forcefield data directory (default: auto-detected)\n"
       << "  --manifest <csv>           Input task manifest CSV (required)\n"
       << "                             Columns: task_id,template_pdb,receptor_chains,\n"
       << "                                      ligand_chain,receptor_mutations,ligand_mutations\n"
@@ -689,7 +689,7 @@ struct CachedParentState {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string data_dir = "data";
+  std::string data_dir;
   std::string manifest_path;
   std::string out_path;
   BenchMode mode = BenchMode::RELAX;
@@ -790,6 +790,10 @@ int main(int argc, char** argv) {
     const bool run_ensemble = (ensemble_k > 0 || relax_unbound_lig || relax_unbound_rec);
 
     const auto t_wall0 = Clock::now();
+    if (data_dir.empty()) {
+      data_dir = protcad::ForceField::default_data_dir();
+    }
+
     const protcad::ForceField ff = protcad::ForceField::load(data_dir);
     const auto tasks = load_manifest(manifest_path, limit);
 

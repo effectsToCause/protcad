@@ -116,6 +116,8 @@ else()
   )
 endif()
 
+target_compile_definitions(protcad PRIVATE PROTCAD_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+
 # CLI tools
 add_executable(protcad_energy tools/protcad_energy.cpp)
 target_link_libraries(protcad_energy PRIVATE protcad)

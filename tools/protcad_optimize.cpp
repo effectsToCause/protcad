@@ -44,7 +44,7 @@ void print_usage(const char* prog) {
       << "Usage: " << prog << " --pdb <file> [options]\n"
       << "\n"
       << "Options:\n"
-      << "  --data <dir>         Forcefield data directory (default: data)\n"
+      << "  --data <dir>         Forcefield data directory (default: auto-detected)\n"
       << "  --pdb <file>         Input PDB file (required)\n"
       << "  --out <file>         Output optimized PDB file (optional)\n"
       << "  --receptor <chains>  Receptor chain IDs, e.g. A or ABCD (optional)\n"
@@ -269,7 +269,7 @@ void print_before_after_table(const char* title,
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string data_dir = "data";
+  std::string data_dir;
   std::string pdb_path;
   std::string out_path;
   std::string receptor_str;
@@ -340,6 +340,10 @@ int main(int argc, char** argv) {
     const bool compute_binding = has_rec && has_lig;
 
     const auto t_wall0 = Clock::now();
+    if (data_dir.empty()) {
+      data_dir = protcad::ForceField::default_data_dir();
+    }
+
     const protcad::ForceField ff = protcad::ForceField::load(data_dir);
     protcad::SystemTopology sys = protcad::StructureBuilder::load_pdb(pdb_path, ff);
 

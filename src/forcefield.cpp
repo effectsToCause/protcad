@@ -12,6 +12,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
 namespace protcad {
 
 namespace {
@@ -2406,6 +2410,66 @@ void ForceField::apply_atomic_param_set(SystemTopology& sys, AtomicParamSet para
   }
 
   populate_solvation_params(sys);
+}
+
+std::string ForceField::default_data_dir() {
+  auto is_valid_data_dir = [](const fs::path& dir) -> bool {
+    if (dir.empty()) return false;
+    std::error_code ec;
+    return fs::is_regular_file(dir / "amber" / "parm10.dat", ec) ||
+           fs::is_regular_file(dir / "parm10.dat", ec);
+  };
+
+  // 1. Explicit environment override
+  if (const char* env_dir = std::getenv("PROTCAD_DATA_DIR")) {
+    fs::path p(env_dir);
+    if (is_valid_data_dir(p)) return p.string();
+  }
+
+  // 2. ./data relative to current working directory
+  if (is_valid_data_dir(fs::path("data"))) {
+    return "data";
+  }
+
+  // 3. Relative to the running executable (<exe_dir>/../data or <exe_dir>/data)
+  fs::path exe_path;
+#if defined(__APPLE__)
+  {
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz > 0) {
+      std::string buf(sz, '\0');
+      if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+        std::error_code ec;
+        exe_path = fs::weakly_canonical(fs::path(buf.c_str()), ec);
+      }
+    }
+  }
+#elif defined(__linux__)
+  {
+    std::error_code ec;
+    exe_path = fs::read_symlink("/proc/self/exe", ec);
+  }
+#endif
+  if (!exe_path.empty()) {
+    const fs::path exe_dir = exe_path.parent_path();
+    for (const fs::path& cand : {exe_dir / ".." / "data", exe_dir / "data"}) {
+      std::error_code ec;
+      const fs::path norm = fs::weakly_canonical(cand, ec);
+      if (is_valid_data_dir(norm.empty() ? cand : norm)) {
+        return (norm.empty() ? cand : norm).string();
+      }
+    }
+  }
+
+  // 4. Compile-time source tree fallback
+#ifdef PROTCAD_DATA_DIR
+  if (is_valid_data_dir(fs::path(PROTCAD_DATA_DIR))) {
+    return std::string(PROTCAD_DATA_DIR);
+  }
+#endif
+
+  return "data";
 }
 
 }  // namespace protcad

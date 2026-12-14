@@ -68,6 +68,13 @@ class ForceField {
   // and hybridization-aware rotamer libraries on load.
   static ForceField load(const std::string& data_dir);
 
+  // Auto-resolve the forcefield data directory when --data is not explicitly given:
+  //   1. $PROTCAD_DATA_DIR environment variable
+  //   2. ./data relative to current working directory
+  //   3. <executable_dir>/../data or <executable_dir>/data
+  //   4. Build-time PROTCAD_DATA_DIR fallback
+  static std::string default_data_dir();
+
   // VDW lookup by AMBER atom type
   const VdwAtomType* find_vdw(const std::string& amber_type) const;
 

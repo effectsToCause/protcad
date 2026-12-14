@@ -33,7 +33,7 @@ void print_usage(const char* prog) {
       << "Usage: " << prog << " --pdb <file> [options]\n"
       << "\n"
       << "Options:\n"
-      << "  --data <dir>              Forcefield data directory (default: data)\n"
+      << "  --data <dir>              Forcefield data directory (default: auto-detected)\n"
       << "  --pdb <file>              Input PDB file (required)\n"
       << "  --receptor <chains>       Receptor chain IDs, e.g. A or ABCD (optional)\n"
       << "  --ligand <chains>         Ligand chain IDs, e.g. B or E (optional)\n"
@@ -129,7 +129,7 @@ void print_binding_table(const protcad::BindingEnergyResult& r) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string data_dir = "data";
+  std::string data_dir;
   std::string pdb_path;
   std::string receptor_str;
   std::string ligand_str;
@@ -179,6 +179,10 @@ int main(int argc, char** argv) {
     const bool has_lig = !ligand_str.empty();
     if (has_rec != has_lig) {
       throw std::invalid_argument("Both --receptor and --ligand must be provided together for binding energy.");
+    }
+
+    if (data_dir.empty()) {
+      data_dir = protcad::ForceField::default_data_dir();
     }
 
     const protcad::VdwMode vdw_mode = parse_vdw_mode(vdw_str);
