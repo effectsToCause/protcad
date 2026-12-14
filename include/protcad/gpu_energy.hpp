@@ -77,6 +77,9 @@ class GpuEnergyEngine {
   void download_coords(std::vector<float>& hx, std::vector<float>& hy, std::vector<float>& hz,
                        int batch_idx = 0) const;
 
+  // Download per-atom local dielectric values eps_i (from the most recent evaluation of batch_idx).
+  void download_eps_local(std::vector<float>& heps, int batch_idx = 0) const;
+
   // Set reference coordinates for harmonic position tethering (defaults to uploaded topology coords).
   void set_reference_coords(const float* hx, const float* hy, const float* hz);
   void copy_slot_to_reference(int batch_idx = 0);

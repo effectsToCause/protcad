@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -35,6 +36,7 @@ void print_usage(const char* prog) {
       << "Options:\n"
       << "  --data <dir>              Forcefield data directory (default: auto-detected)\n"
       << "  --pdb, --cif <file>       Input PDB or mmCIF (.pdb/.cif) file (required)\n"
+      << "  --out <file>              Write PDB/mmCIF with local dielectric eps_i in B-factor\n"
       << "  --receptor <chains>       Receptor chain IDs, e.g. A or ABCD (optional)\n"
       << "  --ligand <chains>         Ligand chain IDs, e.g. B or E (optional)\n"
       << "  --vdw <lj|soft|softcore>  VDW potential mode (default: lj)\n"
@@ -131,6 +133,7 @@ void print_binding_table(const protcad::BindingEnergyResult& r) {
 int main(int argc, char** argv) {
   std::string data_dir;
   std::string pdb_path;
+  std::string out_path;
   std::string receptor_str;
   std::string ligand_str;
   std::string vdw_str = "lj";
@@ -153,6 +156,8 @@ int main(int argc, char** argv) {
         data_dir = need_val("--data");
       } else if (arg == "--pdb" || arg == "--cif") {
         pdb_path = need_val(arg.c_str());
+      } else if (arg == "--out") {
+        out_path = need_val("--out");
       } else if (arg == "--receptor") {
         receptor_str = need_val("--receptor");
       } else if (arg == "--ligand") {
@@ -241,6 +246,22 @@ int main(int argc, char** argv) {
 
       print_single_table(eb);
       std::printf("\nGPU time: %.3f ms\n", elapsed_ms(t_gpu0, t_gpu1));
+    }
+
+    if (!out_path.empty()) {
+      if (has_rec && has_lig) {
+        // Recompute full-system local dielectric (evaluate_binding_batch ends on ligand-only)
+        (void)engine.evaluate(cfg, 0);
+      }
+      std::vector<float> eps_local;
+      engine.download_eps_local(eps_local, 0);
+      const std::filesystem::path p(out_path);
+      if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path());
+      }
+      protcad::StructureBuilder::write_pdb(
+          out_path, sys, nullptr, nullptr, nullptr, eps_local.data());
+      std::printf("Wrote output: %s (B-factor = local dielectric eps_i)\n", out_path.c_str());
     }
 
     if (bench_batch > 0) {

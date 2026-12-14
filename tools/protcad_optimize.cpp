@@ -503,6 +503,10 @@ int main(int argc, char** argv) {
 
     // Final energies (exact LJ, tether_k = 0)
     const protcad::EnergyBreakdown after_total = engine.evaluate(score_cfg, 0);
+    std::vector<float> eps_local;
+    if (!out_path.empty()) {
+      engine.download_eps_local(eps_local, 0);
+    }
     protcad::BindingEnergyResult after_bind{};
     if (compute_binding) {
       after_bind = engine.evaluate_binding_batch(1, rec_mask, lig_mask, score_cfg)[0];
@@ -526,7 +530,8 @@ int main(int argc, char** argv) {
       if (p.has_parent_path()) {
         std::filesystem::create_directories(p.parent_path());
       }
-      protcad::StructureBuilder::write_pdb(out_path, sys, hx.data(), hy.data(), hz.data());
+      protcad::StructureBuilder::write_pdb(
+          out_path, sys, hx.data(), hy.data(), hz.data(), eps_local.data());
     }
 
     const auto t_wall1 = Clock::now();
@@ -539,7 +544,7 @@ int main(int argc, char** argv) {
     std::printf("\n");
     std::printf("  Total wall   : %.2f ms\n", elapsed_ms(t_wall0, t_wall1));
     if (!out_path.empty()) {
-      std::printf("  Wrote PDB    : %s\n", out_path.c_str());
+      std::printf("  Wrote output : %s (B-factor = local dielectric eps_i)\n", out_path.c_str());
     }
 
     return 0;

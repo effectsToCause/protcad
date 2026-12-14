@@ -2513,9 +2513,10 @@ void StructureBuilder::write_pdb(const std::string& pdb_path,
                                  const SystemTopology& sys,
                                  const float* custom_x,
                                  const float* custom_y,
-                                 const float* custom_z) {
+                                 const float* custom_z,
+                                 const float* custom_bfactor) {
   if (has_mmcif_extension(pdb_path)) {
-    write_cif(pdb_path, sys, custom_x, custom_y, custom_z);
+    write_cif(pdb_path, sys, custom_x, custom_y, custom_z, custom_bfactor);
     return;
   }
 
@@ -2549,12 +2550,13 @@ void StructureBuilder::write_pdb(const std::string& pdb_path,
       for (int a = res.atom_start; a < a_end; ++a) {
         const std::string elem = pdb_element_symbol(sys.atom_name[a], sys.amber_type[a]);
         const std::string aname4 = format_pdb_atom_name(sys.atom_name[a], elem);
+        const double bfac = custom_bfactor ? static_cast<double>(custom_bfactor[a]) : 0.0;
         std::snprintf(buf, sizeof(buf),
                       "%-6s%5d %-4s %3s %c%4d%c   %8.3f%8.3f%8.3f%6.2f%6.2f          %2s\n",
                       rec, serial % 100000, aname4.c_str(), rname.c_str(),
                       res.chain_char, res.pdb_resseq % 10000, res.icode,
                       static_cast<double>(px[a]), static_cast<double>(py[a]),
-                      static_cast<double>(pz[a]), 1.0, 0.0, elem.c_str());
+                      static_cast<double>(pz[a]), 1.0, bfac, elem.c_str());
         ofs << buf;
         ++serial;
       }
@@ -2587,7 +2589,8 @@ void StructureBuilder::write_cif(const std::string& cif_path,
                                  const SystemTopology& sys,
                                  const float* custom_x,
                                  const float* custom_y,
-                                 const float* custom_z) {
+                                 const float* custom_z,
+                                 const float* custom_bfactor) {
   std::ofstream ofs(cif_path);
   if (!ofs.is_open()) {
     throw std::runtime_error("StructureBuilder::write_cif: cannot open output file: " + cif_path);
@@ -2650,13 +2653,14 @@ void StructureBuilder::write_cif(const std::string& cif_path,
       for (int a = res.atom_start; a < a_end; ++a) {
         const std::string elem  = trim(pdb_element_symbol(sys.atom_name[a], sys.amber_type[a]));
         const std::string aname = format_cif_token(sys.atom_name[a]);
+        const double bfac = custom_bfactor ? static_cast<double>(custom_bfactor[a]) : 0.0;
         std::snprintf(buf, sizeof(buf),
                       "%-6s %-6d %-2s %-5s . %-4s %-2s %-2d %-5s %-1s "
                       "%8.3f %8.3f %8.3f %5.2f %6.2f %-5d %-4s %-2s %-5s 1\n",
                       grp, serial, elem.c_str(), aname.c_str(),
                       comp.c_str(), asym.c_str(), entity_id, lseq_str.c_str(), ins.c_str(),
                       static_cast<double>(px[a]), static_cast<double>(py[a]),
-                      static_cast<double>(pz[a]), 1.0, 0.0,
+                      static_cast<double>(pz[a]), 1.0, bfac,
                       res.pdb_resseq, comp.c_str(), asym.c_str(), aname.c_str());
         ofs << buf;
         ++serial;

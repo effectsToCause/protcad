@@ -40,26 +40,31 @@ class StructureBuilder {
   }
 
   // Write SystemTopology coordinates to PDB or mmCIF (auto-selects mmCIF if path ends in .cif/.mmcif).
+  // Optional `custom_bfactor` (length sys.n_atoms) populates the B-factor / B_iso_or_equiv column
+  // (e.g. per-atom local dielectric eps_i).
   static void write_pdb(const std::string& path,
                         const SystemTopology& sys,
                         const float* custom_x = nullptr,
                         const float* custom_y = nullptr,
-                        const float* custom_z = nullptr);
+                        const float* custom_z = nullptr,
+                        const float* custom_bfactor = nullptr);
 
   // Explicitly write SystemTopology coordinates in PDBx/mmCIF format.
   static void write_cif(const std::string& cif_path,
                         const SystemTopology& sys,
                         const float* custom_x = nullptr,
                         const float* custom_y = nullptr,
-                        const float* custom_z = nullptr);
+                        const float* custom_z = nullptr,
+                        const float* custom_bfactor = nullptr);
 
   // Alias for write_pdb() — auto-selects format from file extension (.cif/.mmcif vs .pdb).
   static void write_structure(const std::string& path,
                               const SystemTopology& sys,
                               const float* custom_x = nullptr,
                               const float* custom_y = nullptr,
-                              const float* custom_z = nullptr) {
-    write_pdb(path, sys, custom_x, custom_y, custom_z);
+                              const float* custom_z = nullptr,
+                              const float* custom_bfactor = nullptr) {
+    write_pdb(path, sys, custom_x, custom_y, custom_z, custom_bfactor);
   }
 
   // Apply one or more point mutations to a SystemTopology and rebuild topology cleanly.

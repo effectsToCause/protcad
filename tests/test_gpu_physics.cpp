@@ -428,6 +428,24 @@ void test_continuum_lens_breakdown(const SystemTopology& sys, TestRunner& tr) {
       std::isfinite(e.solv_entropy) && std::isfinite(e.hbond) && std::isfinite(e.total);
   tr.check(finite_ok, "All 1CRN energy terms finite");
 
+  std::vector<float> eps_local;
+  engine.download_eps_local(eps_local, 0);
+  float min_eps = 1e9f, max_eps = -1e9f;
+  bool eps_valid = (static_cast<int>(eps_local.size()) == sys.n_atoms);
+  for (float v : eps_local) {
+    if (!std::isfinite(v) || v < cfg.eps_in - 1e-3f || v > cfg.eps_water + 1e-3f) {
+      eps_valid = false;
+      break;
+    }
+    min_eps = std::min(min_eps, v);
+    max_eps = std::max(max_eps, v);
+  }
+  std::ostringstream eps_info;
+  eps_info << std::fixed << std::setprecision(2) << "range=[" << min_eps << ", " << max_eps << "]";
+  tr.check(eps_valid && min_eps < 20.0f && max_eps > 60.0f,
+           "Per-atom local dielectric eps_i in [eps_in, eps_water] (buried < 20, exposed > 60)",
+           eps_info.str());
+
   const bool signs_ok = (e.vdw < 0.0) && (e.vdw_atr < 0.0) && (e.vdw_rep >= 0.0) &&
                         (std::fabs((e.vdw_atr + e.vdw_rep) - e.vdw) < 1e-6) &&
                         (e.elec < 0.0) && (e.solv_polar < 0.0) &&

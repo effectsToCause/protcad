@@ -2257,6 +2257,18 @@ void GpuEnergyEngine::download_coords(std::vector<float>& hx, std::vector<float>
   PROTCAD_CUDA_CHECK(cudaStreamSynchronize(stream_));
 }
 
+void GpuEnergyEngine::download_eps_local(std::vector<float>& heps, int batch_idx) const {
+  if (batch_idx < 0 || batch_idx >= max_batch_) {
+    throw std::out_of_range("GpuEnergyEngine::download_eps_local: batch_idx out of range");
+  }
+  heps.resize(n_atoms_);
+  if (n_atoms_ == 0) return;
+  const size_t off   = static_cast<size_t>(batch_idx) * stride_;
+  const size_t bytes = static_cast<size_t>(n_atoms_) * sizeof(float);
+  PROTCAD_CUDA_CHECK(cudaMemcpyAsync(heps.data(), d_eps_local_ + off, bytes, cudaMemcpyDeviceToHost, stream_));
+  PROTCAD_CUDA_CHECK(cudaStreamSynchronize(stream_));
+}
+
 void GpuEnergyEngine::set_reference_coords(const float* hx, const float* hy, const float* hz) {
   if (n_atoms_ == 0) return;
   const size_t bytes = static_cast<size_t>(n_atoms_) * sizeof(float);
