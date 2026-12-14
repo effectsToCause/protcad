@@ -1,6 +1,6 @@
 # ProtCAD 4.0
 
-**ProtCAD 4.0** is a standalone C++20/CUDA batched protein physics and structure-optimization engine implementing the **Unified Continuum-Lens Forcefield** on top of a **native AMBER ff14SB** topology and parameter loader.
+**ProtCAD 4.0** is a standalone C++20 batched protein physics and structure-optimization engine with native **CUDA** (Linux / NVIDIA) and **Metal** (macOS / Apple Silicon) GPU backends, implementing the **Unified Continuum-Lens Forcefield** on top of a **native AMBER ff14SB** topology and parameter loader.
 
 It is designed for high-throughput, GPU-resident protein energy evaluation, point/combinatorial mutagenesis, sidechain rotamer packing, continuous Cartesian and torsional minimization, parallel simulated annealing, and multi-conformer Boltzmann binding free-energy ($\Delta G_{\text{bind}}$ / $\Delta\Delta G$) calculations.
 
@@ -20,13 +20,22 @@ It is designed for high-throughput, GPU-resident protein energy evaluation, poin
 
 ### Prerequisites
 
-- **OS**: Linux (x86_64)
+CMake automatically selects the GPU backend via `PROTCAD_BACKEND` (`AUTO` by default: **Metal** on macOS, **CUDA** on Linux; override with `-DPROTCAD_BACKEND=CUDA` or `-DPROTCAD_BACKEND=METAL`).
+
+**Linux (CUDA backend):**
 - **Compiler**: C++20 compiler (GCC 11+ or Clang 15+)
 - **CUDA Toolkit**: 11.8+ (tested with CUDA 12.6, driver 13.0)
 - **Build tools**: CMake ≥ 3.24, Ninja (recommended) or Make
 - **GPU**: Any recent NVIDIA GPU (Pascal `sm_61` through Hopper `sm_90` native SASS, plus `compute_90` PTX JIT forward-compatibility for Blackwell and newer GPUs)
 
+**macOS (Metal backend):**
+- **Hardware**: Apple Silicon Mac (M1–M5 family; tested on Apple M5 Pro with Metal 3.2 unified memory)
+- **Toolchain**: Xcode Command Line Tools (`xcode-select --install`) — Metal shaders are embedded at build time and compiled in-process via `MTLDevice newLibraryWithSource:`, so no separate Xcode Metal Toolchain download is required
+- **Build tools**: CMake ≥ 3.24, Ninja (recommended) or Make (`brew install cmake ninja`)
+
 ### Building
+
+#### Linux (CUDA, auto-detected)
 
 ```bash
 # Default multi-architecture build (optimal native SASS for sm_61/70/75/80/86/89/90 + sm_90 PTX)
@@ -43,20 +52,29 @@ cmake --build build -j $(nproc)
 
 *(Note: On Linux systems with glibc ≥ 2.41 and CUDA < 12.8, `CMakeLists.txt` automatically applies the bundled `include/protcad/cuda_glibc_compat` header shim to resolve the C23 `cospi`/`sinpi`/`rsqrt` `noexcept` conflict.)*
 
+#### macOS (Metal, auto-detected)
+
+```bash
+cmake -B build -G Ninja
+cmake --build build -j $(sysctl -n hw.ncpu)
+```
+
+*(If both Xcode and Command Line Tools are installed with mismatched SDK versions, pass `DEVELOPER_DIR=/Library/Developer/CommandLineTools` to `cmake`.)*
+
 ### Running the Test Suite
 
 ```bash
 ctest --test-dir build --output-on-failure -V
 ```
 
-To pin execution to a specific GPU (e.g., device 1):
+To pin execution to a specific NVIDIA GPU on Linux (e.g., device 1):
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 ctest --test-dir build --output-on-failure -V
 ```
 
 The test suite verifies:
-1. **`cuda_smoke`**: CUDA device enumeration and basic kernel execution.
+1. **`cuda_smoke` / `metal_smoke`**: GPU device enumeration, compute kernel dispatch, and atomic accumulation.
 2. **`test_core`** (73 checks): Native AMBER ff14SB loader, NeRF Z-matrix geometry, IUPAC $\chi$-chains, hybridization rotamers, PDB loading/hydrogen rebuilding/disulfide detection (`tests/data/1crn.pdb`), mutagenesis, chain truncation (`cterm` and `nme` caps), exact CPU Rodrigues dihedral rotation, all 5 `AtomicParamSet`s, and the intra-group Still Born hydration hierarchy.
 3. **`test_gpu_physics`** (21 checks): Central finite-difference gradient verification ($\text{CosSim} = 1.000000$ for bonds, angles, dihedrals, impropers, LJ/soft-rep/softcore VDW, H-bonds, tethers; $\text{CosSim} = 0.999999$ for the full coupled continuum-lens Hamiltonian), `B=1` vs `B=64` batch invariance, batched GPU throughput benchmark, `GpuOptimizer` clash resolution (`pack_rotamers`, `minimize_torsion`, `minimize_fire`, `relax_complex`), and runtime parameter-set switching.
 
@@ -166,16 +184,20 @@ int main() {
 
 ### Measured Performance
 
-Benchmarked on an entry-level **NVIDIA Quadro P2200** (Pascal `sm_61`, 10 SMs, 5 GB VRAM) running full ProtCAD 4.0 Continuum-Lens physics on Crambin (`tests/data/1crn.pdb`, 642 atoms, 46 residues):
+Benchmarked running full ProtCAD 4.0 Continuum-Lens physics on Crambin (`tests/data/1crn.pdb`, 642 atoms, 46 residues):
 
-| Workload | Batch Size $B$ | Time / Batch | Time / Conformation | Throughput | Batch Speedup |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Full energy evaluation (`1crn.pdb`) | 1 | 1.124 ms | 1124.5 µs | 889 confs/s | 1.0× |
-| Full energy evaluation (`1crn.pdb`) | 32 | 2.647 ms | 82.7 µs | 12,090 confs/s | 13.6× |
-| Full energy evaluation (`1crn.pdb`) | 128 | 7.940 ms | 62.0 µs | 16,120 confs/s | **18.1×** |
-| Buried `A9W` mutation + 2-sweep packing + 150-step FIRE | 1 (batched rotamers) | 211.1 ms | — | $E$: $1.15\times 10^7 \to 94.4$ kcal/mol | — |
+| GPU / Backend | Workload | Batch Size $B$ | Time / Batch | Time / Conformation | Throughput | Batch Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Apple M5 Pro** (Metal, 16 GPU cores, unified memory) | Full energy evaluation (`1crn.pdb`) | 1 | 0.576 ms | 575.7 µs | 1,737 confs/s | 1.0× |
+| **Apple M5 Pro** (Metal) | Full energy evaluation (`1crn.pdb`) | 32 | 0.939 ms | 29.3 µs | 34,085 confs/s | 19.6× |
+| **Apple M5 Pro** (Metal) | Full energy evaluation (`1crn.pdb`) | 128 | 3.148 ms | 24.6 µs | **40,666 confs/s** | **23.4×** |
+| **Apple M5 Pro** (Metal) | Buried `A9W` + 2-sweep packing + 150-step FIRE | 1 (batched rotamers) | 111.3 ms | — | $E$: $1.15\times 10^7 \to 95.7$ kcal/mol | — |
+| **NVIDIA Quadro P2200** (CUDA, Pascal `sm_61`, 10 SMs) | Full energy evaluation (`1crn.pdb`) | 1 | 1.124 ms | 1124.5 µs | 889 confs/s | 1.0× |
+| **NVIDIA Quadro P2200** (CUDA) | Full energy evaluation (`1crn.pdb`) | 32 | 2.647 ms | 82.7 µs | 12,090 confs/s | 13.6× |
+| **NVIDIA Quadro P2200** (CUDA) | Full energy evaluation (`1crn.pdb`) | 128 | 7.940 ms | 62.0 µs | 16,120 confs/s | 18.1× |
+| **NVIDIA Quadro P2200** (CUDA) | Buried `A9W` + 2-sweep packing + 150-step FIRE | 1 (batched rotamers) | 211.1 ms | — | $E$: $1.15\times 10^7 \to 94.4$ kcal/mol | — |
 
-Modern datacenter and desktop GPUs (RTX 3090 / 4090 / A100 / H100, with 68–132 SMs) scale linearly with SM count and memory bandwidth for batched workloads.
+On Metal, all energy terms match CUDA to `< 1e-4 kcal/mol` with exact `0.00e+00` batch invariance (`B=1` vs `B=64`) using double-float (`df64`) arithmetic and wait-free 64-bit fixed-point (`2^24`) energy accumulators. Modern NVIDIA desktop/datacenter GPUs (RTX 3090 / 4090 / A100 / H100) scale linearly with SM count and memory bandwidth for batched workloads.
 
 ---
 
@@ -289,7 +311,9 @@ with class-dependent equilibrium parameters $(r_0, e_0)$ for backbone–backbone
 
 ```text
 protcad/
-├── CMakeLists.txt             # C++20/CUDA multi-arch build configuration
+├── CMakeLists.txt             # Auto-detecting C++20 CUDA / Metal build configuration
+├── cmake/
+│   └── embed_metal.cmake      # Build-time Metal shader source embedding script
 ├── data/
 │   ├── amber/
 │   │   ├── parm10.dat         # Standard AMBER parm10 bonded & VDW parameters
@@ -299,7 +323,7 @@ protcad/
 │   ├── types.hpp              # Core data structures, EnergyConfig & EnergyBreakdown
 │   ├── forcefield.hpp         # Native AMBER loader & AtomicParamSet API
 │   ├── structure.hpp          # PDB parser, Kabsch rebuild, mutagenesis, truncation
-│   ├── gpu_energy.hpp         # GpuEnergyEngine batched CUDA interface
+│   ├── gpu_energy.hpp         # GpuEnergyEngine batched GPU interface (CUDA & Metal)
 │   ├── gpu_optimizer.hpp      # Rotamer packing, FIRE, torsion min, SA, ensemble dG
 │   └── cuda_glibc_compat/     # Linux glibc >= 2.41 / CUDA < 12.8 compat shim
 ├── src/
@@ -307,13 +331,20 @@ protcad/
 │   └── structure.cpp          # PDB I/O, exclusions, disulfides, H-bond classification
 ├── kernels/
 │   ├── energy_kernels.cu      # Continuum-lens, tiled nonbonded, bonded & H-bond CUDA kernels
-│   └── optimizer_kernels.cu   # GPU Rodrigues rotation, packing, FIRE, SA & ensemble kernels
+│   ├── optimizer_kernels.cu   # GPU Rodrigues rotation, packing, FIRE, SA & ensemble CUDA kernels
+│   └── metal/
+│       ├── metal_common.hpp       # Shared Metal runtime, PSO cache & unified-memory state
+│       ├── energy_kernels.metal   # MSL 3.2 energy & analytical force kernels (df64 + i64 atomics)
+│       ├── optimizer_kernels.metal# MSL 3.2 rotamer packing, FIRE, torsion & SA kernels
+│       ├── energy_metal.mm        # Objective-C++ GpuEnergyEngine implementation
+│       └── optimizer_metal.mm     # Objective-C++ GpuOptimizer implementation
 ├── tools/
 │   ├── protcad_energy.cpp     # CLI energy & throughput evaluator
 │   ├── protcad_optimize.cpp   # CLI mutagenesis, rotamer packing & relaxation tool
 │   └── protcad_batch_bench.cpp# CLI manifest-driven batch & ensemble ddG runner
 └── tests/
     ├── cuda_smoke.cu          # CUDA device/kernel smoke test
+    ├── metal_smoke.mm         # Metal device/kernel smoke test
     ├── test_core.cpp          # CPU topology, native AMBER & Still hierarchy tests
     ├── test_gpu_physics.cpp   # Analytical vs FD gradient, batch parity & optimizer tests
     └── data/1crn.pdb          # Crambin crystal structure test fixture

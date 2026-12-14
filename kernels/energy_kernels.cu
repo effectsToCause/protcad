@@ -2100,7 +2100,25 @@ void GpuEnergyEngine::ensure_batch_capacity(int batch_size) {
   }
 }
 
-void GpuEnergyEngine::upload_topology(const SystemTopology& sys, int max_batch, cudaStream_t stream) {
+void GpuEnergyEngine::synchronize() const {
+  PROTCAD_CUDA_CHECK(cudaStreamSynchronize(stream_));
+}
+
+std::string GpuEnergyEngine::device_name() {
+  int dev_count = 0;
+  const cudaError_t err = cudaGetDeviceCount(&dev_count);
+  if (err != cudaSuccess || dev_count <= 0) {
+    throw std::runtime_error(std::string("No CUDA GPU available: ") + cudaGetErrorString(err));
+  }
+  int dev_id = 0;
+  PROTCAD_CUDA_CHECK(cudaGetDevice(&dev_id));
+  cudaDeviceProp prop{};
+  PROTCAD_CUDA_CHECK(cudaGetDeviceProperties(&prop, dev_id));
+  return std::string(prop.name) + " (CUDA SM " + std::to_string(prop.major) + "." +
+         std::to_string(prop.minor) + ")";
+}
+
+void GpuEnergyEngine::upload_topology(const SystemTopology& sys, int max_batch, GpuStream stream) {
   free_all();
   stream_ = stream;
 

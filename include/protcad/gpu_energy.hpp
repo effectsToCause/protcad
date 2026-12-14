@@ -2,11 +2,22 @@
 
 #include "protcad/types.hpp"
 
+#ifndef PROTCAD_USE_METAL
 #include <cuda_runtime.h>
+#endif
+
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace protcad {
+
+#ifdef PROTCAD_USE_METAL
+using GpuStream = void*;
+struct MetalEngineState;
+#else
+using GpuStream = cudaStream_t;
+#endif
 
 // Indices into the per-batch double energy accumulator array (size NUM_ENERGY_TERMS per batch item)
 enum EnergyTermIdx : int {
@@ -41,7 +52,13 @@ class GpuEnergyEngine {
   GpuEnergyEngine& operator=(GpuEnergyEngine&& other) noexcept;
 
   // Upload SystemTopology to GPU and allocate buffers for up to `max_batch` concurrent conformations.
-  void upload_topology(const SystemTopology& sys, int max_batch = 1, cudaStream_t stream = 0);
+  void upload_topology(const SystemTopology& sys, int max_batch = 1, GpuStream stream = nullptr);
+
+  // Wait for all queued GPU operations on this engine to complete.
+  void synchronize() const;
+
+  // Human-readable active GPU device description (throws if no compatible GPU is available).
+  static std::string device_name();
 
   // Fast in-place upload of updated per-atom physics parameters (charges, VDW, Born)
   // after calling ForceField::apply_atomic_param_set() without reallocating topology buffers.
@@ -93,11 +110,15 @@ class GpuEnergyEngine {
                                                           const EnergyConfig& cfg);
 
   // Accessors for GpuOptimizer (direct device memory access, zero host copies)
-  int          n_atoms() const { return n_atoms_; }
-  int          stride() const { return stride_; }        // n_atoms rounded up to multiple of 32
-  int          num_tiles() const { return num_tiles_; }  // stride / 32
-  int          max_batch() const { return max_batch_; }
-  cudaStream_t stream() const { return stream_; }
+  int       n_atoms() const { return n_atoms_; }
+  int       stride() const { return stride_; }        // n_atoms rounded up to multiple of 32
+  int       num_tiles() const { return num_tiles_; }  // stride / 32
+  int       max_batch() const { return max_batch_; }
+  GpuStream stream() const { return stream_; }
+
+#ifdef PROTCAD_USE_METAL
+  MetalEngineState* metal_state() const { return metal_; }
+#endif
 
   float*       d_x() { return d_x_; }
   float*       d_y() { return d_y_; }
@@ -143,7 +164,11 @@ class GpuEnergyEngine {
   int n_rot_groups_  = 0;
   int n_rot_members_ = 0;
 
-  cudaStream_t stream_ = 0;
+  GpuStream stream_ = nullptr;
+
+#ifdef PROTCAD_USE_METAL
+  MetalEngineState* metal_ = nullptr;
+#endif
 
   // Per-atom static parameters (size = stride_)
   float*   d_r_star_       = nullptr;

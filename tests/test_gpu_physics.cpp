@@ -4,8 +4,6 @@
 #include "protcad/structure.hpp"
 #include "protcad/types.hpp"
 
-#include <cuda_runtime.h>
-
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -498,14 +496,14 @@ void test_batch_invariance_and_bench(const SystemTopology& sys, TestRunner& tr) 
     for (int w = 0; w < 3; ++w) {
       engine.launch_energy(B, cfg, false);
     }
-    cudaDeviceSynchronize();
+    engine.synchronize();
 
     const int n_iters = (B <= 32) ? 30 : 15;
     const auto t0 = std::chrono::steady_clock::now();
     for (int it = 0; it < n_iters; ++it) {
       engine.launch_energy(B, cfg, false);
     }
-    cudaDeviceSynchronize();
+    engine.synchronize();
     const auto t1 = std::chrono::steady_clock::now();
 
     const double total_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -782,16 +780,7 @@ int main(int argc, char** argv) {
   TestRunner tr;
 
   try {
-    int dev_count = 0;
-    const cudaError_t err = cudaGetDeviceCount(&dev_count);
-    if (err != cudaSuccess || dev_count <= 0) {
-      std::cerr << "[FATAL] No CUDA GPU available: " << cudaGetErrorString(err) << "\n";
-      return 1;
-    }
-    int dev_id = 0;
-    cudaGetDevice(&dev_id);
-    cudaDeviceProp prop{};
-    cudaGetDeviceProperties(&prop, dev_id);
+    const std::string gpu_desc = GpuEnergyEngine::device_name();
 
     const std::string data_dir = resolve_data_dir(argc, argv);
     const std::string crn_pdb  = (argc > 2 && argv[2] && argv[2][0] != '\0')
@@ -802,8 +791,7 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "protcad test_gpu_physics\n";
-    std::cout << "  GPU[" << dev_id << "]: " << prop.name
-              << " (SM " << prop.major << "." << prop.minor << ")\n";
+    std::cout << "  GPU:      " << gpu_desc << "\n";
     std::cout << "  data_dir: " << data_dir << "\n";
     std::cout << "  crn_pdb:  " << crn_pdb << "\n";
 
