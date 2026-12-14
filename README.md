@@ -132,6 +132,21 @@ Mutation syntax accepts semicolon- or comma-separated specs:
 
 Manifest CSV columns: `task_id,template_pdb,receptor_chains,ligand_chain,receptor_mutations,ligand_mutations`. Use `--help` on any binary for full option listings.
 
+#### 4. `protcad_evolve` — Pool-Level Mutation Gradient Descent (Sequence Design)
+
+```bash
+# Generate a documented starter config file (evolve.in) in the current directory
+protcad_evolve --init
+
+# Run sequence evolution from config file (with optional CLI overrides)
+protcad_evolve evolve.in --cif input.cif --rounds 10 --pool 8
+
+# Pure CLI example: dielectric-guided monomer stability design on selected sites
+protcad_evolve --cif input.cif --positions A:10-25 --polarity-by-eps --pool 8 --rounds 10 --out-dir evolve_out
+```
+
+Uses exact on-the-fly **Gly–X–Gly unfolded tripeptide reference energies** for $\Delta G_{\text{fold}}$ (plus optional multi-state $\Delta G_{\text{bind}}$ when `--receptor`/`--ligand` are set), 2-stage fast screening → full elite polishing, entropic mirror descent on the shared per-position PSSM, and `--symmetric` homomer linking. Writes `rank_01..P.<cif|pdb>` (with per-atom local dielectric $\varepsilon_i$ in B-factor), `population.faa`, `pssm.csv`, and `trajectory.csv`.
+
 ### C++20 Library API Example
 
 ```cpp
@@ -341,7 +356,8 @@ protcad/
 ├── tools/
 │   ├── protcad_energy.cpp     # CLI energy & throughput evaluator
 │   ├── protcad_optimize.cpp   # CLI mutagenesis, rotamer packing & relaxation tool
-│   └── protcad_batch_bench.cpp# CLI manifest-driven batch & ensemble ddG runner
+│   ├── protcad_batch_bench.cpp# CLI manifest-driven batch & ensemble ddG runner
+│   └── protcad_evolve.cpp     # CLI pool mirror-descent sequence evolver
 └── tests/
     ├── cuda_smoke.cu          # CUDA device/kernel smoke test
     ├── metal_smoke.mm         # Metal device/kernel smoke test

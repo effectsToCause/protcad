@@ -131,6 +131,10 @@ add_executable(protcad_batch_bench tools/protcad_batch_bench.cpp)
 target_link_libraries(protcad_batch_bench PRIVATE protcad)
 target_compile_options(protcad_batch_bench PRIVATE -O3 -Wall -Wextra)
 
+add_executable(protcad_evolve tools/protcad_evolve.cpp)
+target_link_libraries(protcad_evolve PRIVATE protcad)
+target_compile_options(protcad_evolve PRIVATE -O3 -Wall -Wextra)
+
 # Test executables
 if(PROTCAD_RESOLVED_BACKEND STREQUAL "CUDA")
   add_executable(cuda_smoke tests/cuda_smoke.cu)
