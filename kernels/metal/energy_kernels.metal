@@ -974,6 +974,7 @@ inline void lens_nonbonded_impl(
     device const float*   d_sqrt_eps_vdw,
     device const float*   d_charge,
     device const int*     d_chain_id,
+    device const uint8_t* d_is_hydrogen,
     device const float*   d_free_frac,
     device const float*   d_df_docc,
     device const int*     d_excl_offset,
@@ -1011,6 +1012,7 @@ inline void lens_nonbonded_impl(
   size_t batch_off = size_t(b) * size_t(p.stride);
 
   bool active_i = false;
+  bool is_heavy_i = false;
   float xi = 0.0f, yi = 0.0f, zi = 0.0f;
   float ri = 0.0f, sepsi = 0.0f, qi = 0.0f, fi = 0.0f;
   int excl_beg = 0, excl_end = 0;
@@ -1019,6 +1021,7 @@ inline void lens_nonbonded_impl(
   if (i < p.n_atoms) {
     if (is_chain_active(d_chain_id[i], chain_mask)) {
       active_i = true;
+      is_heavy_i = (d_is_hydrogen[i] == 0);
       xi = d_x[batch_off + i];
       yi = d_y[batch_off + i];
       zi = d_z[batch_off + i];
@@ -1082,7 +1085,8 @@ inline void lens_nonbonded_impl(
     if (j_load < p.n_atoms) {
       act_j = is_chain_active(d_chain_id[j_load], chain_mask);
     }
-    sm.sj_act[lane] = act_j ? 1 : 0;
+    // 0 = inactive, 1 = active heavy atom, 2 = active hydrogen
+    sm.sj_act[lane] = act_j ? (d_is_hydrogen[j_load] == 0 ? 1 : 2) : 0;
     if (act_j) {
       sm.sj_x[lane]    = d_x[batch_off + j_load];
       sm.sj_y[lane]    = d_y[batch_off + j_load];
@@ -1120,7 +1124,8 @@ inline void lens_nonbonded_impl(
         float r = d2 * inv_r;
         float r_sum = p.cfg.vdw_r_scale * (ri + sm.sj_r[k]);
 
-        if (excl == EXCL_NONE && j > i && r < p.cfg.clash_tolerance * r_sum) {
+        if (excl == EXCL_NONE && j > i && is_heavy_i && sm.sj_act[k] == 1 &&
+            r < p.cfg.clash_tolerance * r_sum) {
           ++acc_clashes;
         }
 
@@ -1244,12 +1249,13 @@ kernel void k_lens_nonbonded_noforce(
     device atomic_uint*   d_nonfinite    [[buffer(19)]],
     device atomic_int*    d_clashes      [[buffer(20)]],
     constant EnergyLaunchParams& p       [[buffer(21)]],
+    device const uint8_t* d_is_hydrogen  [[buffer(22)]],
     uint  lane                           [[thread_index_in_threadgroup]],
     uint2 tgid                           [[threadgroup_position_in_grid]]) {
   threadgroup NonbondedTileSmem sm;
   lens_nonbonded_impl(false, d_x, d_y, d_z, d_r_star, d_sqrt_eps_vdw, d_charge, d_chain_id,
-                      d_free_frac, d_df_docc, d_excl_offset, d_excl_partner, d_excl_type,
-                      d_tile_bmin, d_tile_bmax, d_fx, d_fy, d_fz, d_dE_docc,
+                      d_is_hydrogen, d_free_frac, d_df_docc, d_excl_offset, d_excl_partner,
+                      d_excl_type, d_tile_bmin, d_tile_bmax, d_fx, d_fy, d_fz, d_dE_docc,
                       d_energies, d_nonfinite, d_clashes, p, sm, lane, tgid);
 }
 
@@ -1276,12 +1282,13 @@ kernel void k_lens_nonbonded_force(
     device atomic_uint*   d_nonfinite    [[buffer(19)]],
     device atomic_int*    d_clashes      [[buffer(20)]],
     constant EnergyLaunchParams& p       [[buffer(21)]],
+    device const uint8_t* d_is_hydrogen  [[buffer(22)]],
     uint  lane                           [[thread_index_in_threadgroup]],
     uint2 tgid                           [[threadgroup_position_in_grid]]) {
   threadgroup NonbondedTileSmem sm;
   lens_nonbonded_impl(true, d_x, d_y, d_z, d_r_star, d_sqrt_eps_vdw, d_charge, d_chain_id,
-                      d_free_frac, d_df_docc, d_excl_offset, d_excl_partner, d_excl_type,
-                      d_tile_bmin, d_tile_bmax, d_fx, d_fy, d_fz, d_dE_docc,
+                      d_is_hydrogen, d_free_frac, d_df_docc, d_excl_offset, d_excl_partner,
+                      d_excl_type, d_tile_bmin, d_tile_bmax, d_fx, d_fy, d_fz, d_dE_docc,
                       d_energies, d_nonfinite, d_clashes, p, sm, lane, tgid);
 }
 

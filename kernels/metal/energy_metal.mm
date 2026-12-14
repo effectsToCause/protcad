@@ -887,6 +887,7 @@ void GpuEnergyEngine::launch_energy_range(int start_batch, int batch_size,
       [enc setBuffer:metal_->b_nonfinite offset:0 atIndex:19];
       [enc setBuffer:metal_->b_clashes offset:0 atIndex:20];
       [enc setBytes:&lp length:sizeof(lp) atIndex:21];
+      [enc setBuffer:metal_->b_is_hydrogen offset:0 atIndex:22];
       [enc dispatchThreadgroups:tile_grid threadsPerThreadgroup:tile_tg];
     }
 

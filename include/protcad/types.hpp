@@ -256,7 +256,7 @@ struct EnergyConfig {
   int   tether_backbone_only = 1;
 
   // Clash detection
-  float clash_tolerance = 0.905f;
+  float clash_tolerance = 0.75f;  // heavy-atom clash threshold: r < clash_tolerance * (R*_i + R*_j)
 
   // Optimization speed flag: if 1, reuse cached lens occlusion/dielectric from prior pass
   int frozen_dielectric = 0;

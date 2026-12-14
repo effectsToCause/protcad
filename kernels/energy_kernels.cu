@@ -700,6 +700,7 @@ __global__ void k_lens_nonbonded(
     const float* __restrict__ d_sqrt_eps_vdw,
     const float* __restrict__ d_charge,
     const int* __restrict__ d_chain_id,
+    const uint8_t* __restrict__ d_is_hydrogen,
     const float* __restrict__ d_free_frac,
     const float* __restrict__ d_df_docc,
     const int* __restrict__ d_excl_offset,
@@ -736,6 +737,7 @@ __global__ void k_lens_nonbonded(
   const size_t batch_off = static_cast<size_t>(b) * stride;
 
   bool active_i = false;
+  bool is_heavy_i = false;
   float xi = 0.0f, yi = 0.0f, zi = 0.0f;
   float ri = 0.0f, sepsi = 0.0f, qi = 0.0f, fi = 0.0f;
   int excl_beg = 0, excl_end = 0;
@@ -745,6 +747,7 @@ __global__ void k_lens_nonbonded(
     const int cid = __ldg(d_chain_id + i);
     if (is_chain_active(cid, cfg.chain_mask)) {
       active_i = true;
+      is_heavy_i = (__ldg(d_is_hydrogen + i) == 0);
       xi = d_x[batch_off + i];
       yi = d_y[batch_off + i];
       zi = d_z[batch_off + i];
@@ -819,7 +822,8 @@ __global__ void k_lens_nonbonded(
       const int cid_j = __ldg(d_chain_id + j_load);
       act_j = is_chain_active(cid_j, cfg.chain_mask);
     }
-    sj_act[lane] = act_j ? 1 : 0;
+    // 0 = inactive, 1 = active heavy atom, 2 = active hydrogen
+    sj_act[lane] = act_j ? (__ldg(d_is_hydrogen + j_load) == 0 ? 1 : 2) : 0;
     if (act_j) {
       sj_x[lane] = d_x[batch_off + j_load];
       sj_y[lane] = d_y[batch_off + j_load];
@@ -860,7 +864,8 @@ __global__ void k_lens_nonbonded(
         const float r = d2 * inv_r;
         const float r_sum = cfg.vdw_r_scale * (ri + sj_r[k]);
 
-        if (excl == EXCL_NONE && j > i && r < cfg.clash_tolerance * r_sum) {
+        if (excl == EXCL_NONE && j > i && is_heavy_i && sj_act[k] == 1 &&
+            r < cfg.clash_tolerance * r_sum) {
           ++acc_clashes;
         }
 
@@ -2362,13 +2367,13 @@ void GpuEnergyEngine::launch_energy_range(int start_batch, int batch_size,
   // 2b. Split VDW + cavity-screened linear local dielectric + exposure-gated LPB salt Coulomb
   if (compute_forces) {
     k_lens_nonbonded<true><<<tile_grid, 32, 0, stream_>>>(
-        x_ptr, y_ptr, z_ptr, d_r_star_, d_sqrt_eps_vdw_, d_charge_, d_chain_id_,
+        x_ptr, y_ptr, z_ptr, d_r_star_, d_sqrt_eps_vdw_, d_charge_, d_chain_id_, d_is_hydrogen_,
         free_frac_ptr, df_docc_ptr, d_excl_offset_, d_excl_partner_, d_excl_type_,
         tile_bmin_ptr, tile_bmax_ptr, n_atoms_, stride_, num_tiles_, cfg,
         fx_ptr, fy_ptr, fz_ptr, dE_docc_ptr, energies_ptr, clashes_ptr);
   } else {
     k_lens_nonbonded<false><<<tile_grid, 32, 0, stream_>>>(
-        x_ptr, y_ptr, z_ptr, d_r_star_, d_sqrt_eps_vdw_, d_charge_, d_chain_id_,
+        x_ptr, y_ptr, z_ptr, d_r_star_, d_sqrt_eps_vdw_, d_charge_, d_chain_id_, d_is_hydrogen_,
         free_frac_ptr, df_docc_ptr, d_excl_offset_, d_excl_partner_, d_excl_type_,
         tile_bmin_ptr, tile_bmax_ptr, n_atoms_, stride_, num_tiles_, cfg,
         nullptr, nullptr, nullptr, nullptr, energies_ptr, clashes_ptr);
